@@ -26,6 +26,17 @@ ReflectorRecvfrom(
 	__inout_opt int *fromlen
 	);
 
+//Send to an address we have no connection entry for (master server), through the default gateway.
+//Don't touch the connection table, can be called from another thread
+int
+__stdcall
+ReflectorSendToDefaultGateway(
+	__in SOCKET s,
+	__in const char *buf,
+	__in int len,
+	__in const struct sockaddr_in *to
+	);
+
 VOID
 ReflectorSetTargetSecret(
 	__in CONST CHAR * TargetSecretIn
