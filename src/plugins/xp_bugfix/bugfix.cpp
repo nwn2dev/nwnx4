@@ -30,6 +30,7 @@
 #include "NetLayer.h"
 #include <xmmintrin.h>
 #include "Reflector.h"
+#include "MasterCheckIn.h"
 #include <cassert>
 #include <map>
 
@@ -110,7 +111,6 @@ NWN2IntersectRayTri(
 void
 BugFixDisconnectPlayer();
 
-void *sendtoMstHookAddress = BugFix::sendtoMstHook;
 
 const float Cc_PointZeroFive = 0.5f;
 const ULONG Cc_maskAbsFloat = 0x7FFFFFFF;
@@ -231,7 +231,6 @@ Patch _patches[] =
 #endif
 
 	Patch( OFFS_TransitionBMPFixPatch, (relativefunc)BugFix::SetAreaTransitionBMPHook ),
-	Patch( OFFS_CExoNetInternal_SendMessageToMst, (absolutefunc)&sendtoMstHookAddress ),
 	Patch( OFFS_NWN2_Pathfinder_Dtor_PatchJmp, "\x90\x90", 2),
 	Patch( OFFS_NWN2_Pathfinder_ClearPath_PatchJmp, "\x90\x90", 2),
 
@@ -480,6 +479,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 	}
 	else if (ul_reason_for_call == DLL_PROCESS_DETACH)
 	{
+		StopMasterCheckIn();
 		delete plugin;
 	}
     return TRUE;
@@ -719,6 +719,9 @@ bool BugFix::Init(char* nwnxhome)
 		Patch p( OFFS_CNWSMessage_HandlePlayerToServerLoginMessage_CmpLoadCharacterStart4, "\x90\x90\x90\x90\x90\x90", 6 );
 		p.Apply( );
 	}
+
+	//Check in with the master servers
+	StartMasterCheckIn( nwnxhome, inifile, reflectorEnabled );
 
 	EnableRecvfromHook();
 
@@ -5344,6 +5347,8 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 		{
 			if (data == ENCAP_MAGIC)
 			{
+				SetMasterGameSocket(s);
+
 				rlen = ReflectorRecvfrom(s, buf, rlen, flags, from, fromlen);
 
 				if (rlen <= 0)
@@ -5380,6 +5385,13 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 	LastGoodRecvfromTick = GetTickCount( );
 
 #endif
+
+	//Answers from our masters, they come through the gateways in reflector mode
+	if (reflectorEnabled && QueueMasterReply(buf, rlen, (sockaddr_in *) from))
+	{
+		WSASetLastError( WSAECONNRESET );
+		return -1;
+	}
 
 	if (RecvfromCallout != NULL)
 	{
@@ -5680,49 +5692,6 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 	}
 
 	return rlen;
-}
-
-int __stdcall BugFix::sendtoMstHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)
-{
-	static sockaddr_in sin = {0};
-
-	if (to->sin_port != htons(6121))
-		return sendtoOut(s, buf, len, flags, (struct sockaddr_in *) to, tolen);
-
-	static ULONG LastMstResolveTick = 0;
-
-	//
-	// If it has been 30 minute since the last time the Mst hostname was
-	// resolved, or this is the first send, resolve it now.
-	//
-
-	if ((LastMstResolveTick == 0) ||
-		(GetTickCount() - LastMstResolveTick) >= 1800000)
-	{
-		hostent *he = gethostbyname(MASTER_SERVER_HOSTNAME);
-
-		if (he == NULL)
-		{
-			logger->Err("* BugFix::sendtoMstHook: Failed to resolve " MASTER_SERVER_HOSTNAME);
-		}
-		else
-		{
-			memcpy(&sin, to, tolen);
-			LastMstResolveTick = GetTickCount();
-			sin.sin_addr.s_addr = *(unsigned long *)he->h_addr;
-
-			logger->Debug("* BugFix::sendtoMstHook: Master server hostname resolved.");
-		}
-	}
-
-	//
-	// Send a copy of the message to the emulation master server, then pass it
-	// on to the BioWare master server.
-	//
-
-	sendtoOut(s, buf, len, flags, (struct sockaddr_in *) &sin, tolen);
-
-	return sendtoOut(s, buf, len, flags, (struct sockaddr_in *) to, tolen);
 }
 
 int __stdcall BugFix::sendtoGlobalHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)

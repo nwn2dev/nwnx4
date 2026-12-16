@@ -29,7 +29,6 @@ EXPORTS
 	AIMasterUpdateState_GetObjectHook
 	AIMasterUpdateState_GetObject2Hook
 	SetAreaTransitionBMPHook
-	sendtoMstHook
 	AddItemToAIMasterHook
 	AddItemToAIMasterHook2
 	ApplyEffectHook

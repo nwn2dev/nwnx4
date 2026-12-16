@@ -161,7 +161,6 @@ public:
 	static void CalcPathFindFaceHook1();
 	static void ResolveSafeProjectileItemPatch();
 
-	static int __stdcall sendtoMstHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen);
 	static int __stdcall sendtoGlobalHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen);
 	static int __stdcall sendtoOut(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen);
 	

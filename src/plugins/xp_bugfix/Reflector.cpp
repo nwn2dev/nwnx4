@@ -555,9 +555,62 @@ ExpireConnections(
 	return;
 }
 
-int __stdcall ReflectorSendto(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)
+//
+// Build reflector encapsulated message.
+//
+static VOID BuildEncapMessage(__out PENCAP_HEADER EncapHeader, __in const char *buf, __in int len, __in const struct sockaddr_in *Sin, __in UINT32 Gateway)
 {
 	swutil::MD5_CTX Ctx;
+
+	RtlZeroMemory( &EncapHeader->Hash, sizeof( EncapHeader->Hash ) );
+	RtlCopyMemory( EncapHeader + 1, buf, (size_t)len );
+	EncapHeader->FromIP = Sin->sin_addr.s_addr;
+	EncapHeader->FromPort = Sin->sin_port;
+	EncapHeader->Magic = ENCAP_MAGIC;
+	EncapHeader->Flags = ENCAP_FLAG_DATA;
+
+	//
+	// Calculate a hash except for the local case - which, to further optimize
+	// CPU resources during potential attack scenarios (if a reflector is
+	// local), is allowed to skip a checksum.
+	//
+	// N.B.  The networking stack is assumed to disallow remote loopback
+	//       address traffic.
+	//
+
+	if (Gateway != INADDR_LOOPBACK_NET)
+	{
+		swutil::MD5Init( &Ctx );
+		swutil::MD5Update( &Ctx, &len, sizeof( len ) );
+		swutil::MD5Update( &Ctx, TargetSecret, TargetSecretLen );
+		swutil::MD5Update( &Ctx, EncapHeader, (size_t)len + sizeof( ENCAP_HEADER ) );
+		swutil::MD5Final( (unsigned char *)&EncapHeader->Hash, &Ctx );
+	}
+}
+
+int __stdcall ReflectorSendToDefaultGateway(__in SOCKET s, __in const char *buf, __in int len, __in const struct sockaddr_in *to)
+{
+	UINT8 DataBuf[ FRAME_DATA_SIZE ];
+	struct sockaddr_in Gateway = {};
+
+	if ((UINT32)len > GAME_FRAME_DATA_SIZE)
+		return len;
+
+	Gateway.sin_family = AF_INET;
+	Gateway.sin_addr.s_addr = DefaultGateway;
+	Gateway.sin_port = DefaultGatewayPort;
+
+	//No default gateway yet
+	if (Gateway.sin_addr.s_addr == 0 || Gateway.sin_addr.s_addr == INADDR_NONE)
+		return len;
+
+	BuildEncapMessage( (PENCAP_HEADER)&DataBuf[ 0 ], buf, len, to, Gateway.sin_addr.s_addr );
+
+	return sendto( s, (char *) DataBuf, len + sizeof( ENCAP_HEADER ), 0, (PSOCKADDR)&Gateway, sizeof( Gateway ));
+}
+
+int __stdcall ReflectorSendto(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)
+{
 	UINT8 DataBuf[ FRAME_DATA_SIZE ];
 	PENCAP_HEADER EncapHeader;
 	PCONNECTION_ENTRY Entry;
@@ -625,36 +678,9 @@ int __stdcall ReflectorSendto(__in SOCKET s, __in const char *buf, __in int len,
 		TryDefaultGateway = FALSE;
 	}
 
-	//
-	// Build reflector encapsulated message.
-	//
-
 	EncapHeader = (PENCAP_HEADER)&DataBuf[ 0 ];
 
-	RtlCopyMemory( EncapHeader + 1, buf, (size_t)len );
-	EncapHeader->FromIP = Sin->sin_addr.s_addr;
-	EncapHeader->FromPort = Sin->sin_port;
-	EncapHeader->Magic = ENCAP_MAGIC;
-	EncapHeader->Flags = ENCAP_FLAG_DATA;
-	RtlZeroMemory( &EncapHeader->Hash, sizeof( EncapHeader->Hash ) );
-
-	//
-	// Calculate a hash except for the local case - which, to further optimize
-	// CPU resources during potential attack scenarios (if a reflector is
-	// local), is allowed to skip a checksum.
-	//
-	// N.B.  The networking stack is assumed to disallow remote loopback
-	//       address traffic.
-	//
-
-	if (Entry->Gateway != INADDR_LOOPBACK_NET)
-	{
-		swutil::MD5Init( &Ctx );
-		swutil::MD5Update( &Ctx, &len, sizeof( len ) );
-		swutil::MD5Update( &Ctx, TargetSecret, TargetSecretLen );
-		swutil::MD5Update( &Ctx, EncapHeader, (size_t)len + sizeof( ENCAP_HEADER ) );
-		swutil::MD5Final( (unsigned char *)&EncapHeader->Hash, &Ctx );
-	}
+	BuildEncapMessage( EncapHeader, buf, len, Sin, Entry->Gateway );
 
 	Sin->sin_addr.s_addr = Entry->Gateway;
 	Sin->sin_port = Entry->GatewayPort;
