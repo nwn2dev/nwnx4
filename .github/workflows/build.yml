@@ -93,7 +93,7 @@ jobs:
         shell: bash
         run: |
           curl -L 'https://github.com/CromFr/nwn-lib-d/releases/download/${{env.nwnlibd_version}}/nwn-lib-d-tools-windows-x86_64.zip' -o /tmp/nwn-lib-d-tools.zip
-          unzip -d /c/ /tmp/nwn-lib-d-tools.zip
+          7z x /tmp/nwn-lib-d-tools.zip -o/c/
           rm /tmp/nwn-lib-d-tools.zip
 
       - name: Package nwnx4
