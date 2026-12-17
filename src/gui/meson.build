@@ -9,7 +9,7 @@ if get_option('buildtype') == 'release'
         cppcompiler.find_library('wxbase33u', dirs: lib_dirs),
         cppcompiler.find_library('wxbase33u_net', dirs: lib_dirs),
         cppcompiler.find_library('wxmsw33u_core', dirs: lib_dirs),
-        cppcompiler.find_library('zlib', dirs: lib_dirs),
+        cppcompiler.find_library('zs', dirs: lib_dirs),
     ]
 else
     wx_args += ['/D__WXMSWUD__', '/D__WXDEBUG__']
@@ -19,7 +19,7 @@ else
         cppcompiler.find_library('wxbase33ud', dirs: lib_dirs),
         cppcompiler.find_library('wxbase33ud_net', dirs: lib_dirs),
         cppcompiler.find_library('wxmsw33ud_core', dirs: lib_dirs),
-        cppcompiler.find_library('zlibd', dirs: lib_dirs),
+        cppcompiler.find_library('zsd', dirs: lib_dirs),
     ]
 endif
 
