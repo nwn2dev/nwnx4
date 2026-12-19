@@ -43,7 +43,7 @@ struct SimpleIniConfig {
 			data = sstr.str();
 		}
 
-		auto rgx = std::regex("^(?!\\s*[#;])\\s*([^=]+?)\\s*=\\s*(.*)\\s*$");
+		auto rgx = std::regex("^(?![ \\t]*[#;])[ \\t]*([^=]+?)[ \\t]*=[ \\t]*(.*)[ \\t]*$");
 
 		std::smatch match;
 		while (std::regex_search(data, match, rgx)) {
