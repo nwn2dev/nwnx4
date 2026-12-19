@@ -36,21 +36,15 @@
 struct SimpleIniConfig {
 	SimpleIniConfig(std::string filePath)
 	{
-		std::string data;
-		{
-			std::ostringstream sstr;
-			sstr << std::ifstream(filePath).rdbuf();
-			data = sstr.str();
-		}
-
 		auto rgx = std::regex("^(?!\\s*[#;])\\s*([^=]+?)\\s*=\\s*(.*)\\s*$");
 
+		// One line at a time: since VS 2026, ^ and $ no longer match at line breaks
+		std::ifstream file(filePath);
+		std::string line;
 		std::smatch match;
-		while (std::regex_search(data, match, rgx)) {
-			auto key    = match[1].str();
-			auto value  = match[2].str();
-			values[key] = value;
-			data        = match.suffix().str();
+		while (std::getline(file, line)) {
+			if (std::regex_search(line, match, rgx))
+				values[match[1].str()] = match[2].str();
 		}
 	}
 

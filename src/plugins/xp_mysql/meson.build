@@ -1,10 +1,10 @@
 if get_option('buildtype') == 'release'
     extra_libs = [
-        cppcompiler.find_library('zlib', dirs: lib_dirs)
+        cppcompiler.find_library('zs', dirs: lib_dirs)
     ]
 else
     extra_libs = [
-        cppcompiler.find_library('zlibd', dirs: lib_dirs)
+        cppcompiler.find_library('zsd', dirs: lib_dirs)
     ]
 endif
 
