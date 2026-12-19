@@ -33,7 +33,7 @@
 #include <cassert>
 #include <map>
 
-#define BUGFIX_VERSION "1.0.75"
+#define BUGFIX_VERSION "1.0.76"
 #define __NWN2_VERSION_STR(X) #X
 #define _NWN2_VERSION_STR(X) __NWN2_VERSION_STR(X)
 #define NWN2_VERSION _NWN2_VERSION_STR(NWN2SERVER_VERSION)
@@ -44,6 +44,7 @@ extern bool ReplaceNetLayer();
 
 extern bool EnableTls(bool skipAuroraServerQueryCreateCertificate);
 extern void SetDebugInfoPermission(int permission);
+extern void SetGuiRosterScripts(const std::string & sList);
 
 extern bool TlsActive;
 extern bool WindowExtensions;
@@ -554,6 +555,7 @@ bool BugFix::Init(char* nwnxhome)
 	std::string FacingPrecisionStr;
 	std::string FacingPrecisionStrDefault = "0.999";
 	std::string Secret = "";
+	std::string GuiRosterScriptList = "";
 
 	StringCbCopyA( NWNXHome, sizeof( NWNXHome ), nwnxhome );
 
@@ -668,7 +670,11 @@ bool BugFix::Init(char* nwnxhome)
 	config.Read( "DebugInformationPermission", &DebugInformationPermission, DebugInformationPermission);
 	
 	SetDebugInfoPermission(DebugInformationPermission);
-	
+
+	config.Read( "GuiRosterAllowedScripts", &GuiRosterScriptList, GuiRosterScriptList );
+
+	SetGuiRosterScripts(GuiRosterScriptList);
+
 	FacingPrecision = atof(FacingPrecisionStr.c_str());
 
 	{
