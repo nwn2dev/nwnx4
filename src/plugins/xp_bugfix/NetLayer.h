@@ -421,8 +421,6 @@ CheckDatagram(
 	__in unsigned long DataSize
 	);
 
-//#define MASTER_SERVER_HOSTNAME "nw2master.bioware.com"
-#define MASTER_SERVER_HOSTNAME "nwn2.mst.valhallalegends.com"
 #define MASTER_SERVER_PORT     6121
 
 #endif
