@@ -129,6 +129,7 @@ public:
 	static void Uncompress1Fix();
 	static void CGameEffectDtorLogger();
 	static void SendCompressionHook();
+	static void MainLoopTickHook();
 	static ULONG64 __cdecl GetHighResolutionTimerFix();
 	static void AddInternalObjectHook();
 	static void AddObjectAtPosHook();

@@ -166,6 +166,8 @@ Patch _patches[] =
 	Patch( OFFS_SendCompressionHook+1, (relativefunc)BugFix::SendCompressionHook ),
 	Patch( OFFS_NullDerefCrash12, "\xe9", 1 ),
 	Patch( OFFS_NullDerefCrash12+1, (relativefunc)BugFix::NullDerefCrash12Fix ),
+	Patch( OFFS_MainLoopTick, "\xe9", 1 ),
+	Patch( OFFS_MainLoopTick+1, (relativefunc)BugFix::MainLoopTickHook ),
 //	Patch( OFFS_GetHighResolutionTimer,  "\xe9", 1 ),
 //	Patch( OFFS_GetHighResolutionTimer+1, (relativefunc)BugFix::GetHighResolutionTimerFix ),
 
@@ -1495,6 +1497,8 @@ unsigned long NullDerefCrash11SkipRet   = OFFS_NullDerefCrash11RetSkip;
 unsigned long SendCompressionHookDoZlib = OFFS_SendCompressionHookDoZlib;
 unsigned long SendCompressionHookNoZlib = OFFS_SendCompressionHookNoZlib;
 unsigned long NullDerefCrash12Ret       = OFFS_NullDerefCrash12Ret;
+unsigned long MainLoopTickRet           = OFFS_MainLoopTickRet;
+bool GamePortKnown                      = false;
 #endif
 
 /*
@@ -2355,6 +2359,64 @@ DoCompress:
 		jmp     dword ptr [SendCompressionHookDoZlib]
 	}
 }
+
+#if NWN2SERVER_VERSION >= 0x01231763
+
+typedef ULONG (__fastcall *GetGamePort_Proc)(void* pNetLayer);
+
+//The bind of the game port is over, the master check-in can use it
+void __cdecl GamePortReady(ULONG pServerApp)
+{
+	GamePortKnown = true;
+
+	if (pServerApp == 0)
+		return;
+
+	ULONG pInternal = *(ULONG*)(pServerApp + 4);
+	if (pInternal == 0)
+		return;
+
+	ULONG pNetLayer = *(ULONG*)(pInternal + OFFS_ServerInternalNetLayer);
+	if (pNetLayer == 0)
+		return;
+
+	//0xFFFFFFFF : no socket
+	ULONG uPort = ((GetGamePort_Proc)FCT_GetGamePort)((void*)pNetLayer);
+	if (uPort > 65535)
+		uPort = 0;
+
+	bool bPublic = *(ULONG*)(pInternal + OFFS_ServerInternalPublic) != 0;
+
+	SetMasterGameInfo((u_short)uPort, bPublic);
+}
+
+/*
+ * CServerExoApp::HandleMessage+0x20 (called by the main loop)
+ *
+ * - First call : the game port is final, read it. The replaced instruction is
+ *   done here (mov eax,[0x86441c]).
+ *
+ */
+__declspec(naked) void BugFix::MainLoopTickHook()
+{
+	__asm
+	{
+		cmp     byte ptr [GamePortKnown], 0h
+		jne     Done
+
+		pushad
+		push    ecx
+		call    GamePortReady
+		add     esp, 04h
+		popad
+
+Done:
+		mov     eax, dword ptr ds:[0086441Ch]
+		jmp     dword ptr [MainLoopTickRet]
+	}
+}
+
+#endif
 
 /*
  * CExoTimersInternal::GetHighResolutionTimer

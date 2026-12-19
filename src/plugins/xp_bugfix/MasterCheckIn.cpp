@@ -1,7 +1,7 @@
 // Check in with the master servers (protocol of NWN2-Server-List/nwn2-master-server)
 //  server -> master : "BMST" + game port, every minute
 //  master -> server : "BMSR", then "BMRQ" + 8 bytes token
-//  server -> master : "BMRP" + token + game port + key/value pairs (only if Discord or World is set)
+//  server -> master : "BMRP" + token + game port + key/value pairs (only if MasterExtraMetadata is set)
 // Without reflector, everything is done by the thread, with its own socket.
 // With reflector, we have to go through the default gateway with the game socket, so the answers
 // are received by the game thread, which only queue them for our thread.
@@ -22,10 +22,10 @@
 #include <fstream>
 #include <sstream>
 #include <share.h>
+#include <unordered_map>
 #include <vector>
 
 #define MASTER_DEFAULT_PORT		6121
-#define GAME_DEFAULT_PORT		5121
 #define TOKEN_SIZE				8
 #define CHECKIN_PERIOD			60000
 #define RESOLVE_PERIOD			1800000
@@ -38,6 +38,7 @@
 #define LIST_RETRY				300000
 #define LIST_MAX_SIZE			8192
 #define LIST_MAX_MASTERS		16
+#define MAX_METADATA			32
 #define LIST_DEFAULT_URL		"https://raw.githubusercontent.com/NWN2-Server-List/nwn2-master-server/main/data/masters.txt"
 
 
@@ -78,9 +79,11 @@ std::string g_sListHosts;		//Last list downloaded
 std::string g_sCacheFile;		//Copy of it, for the next start
 ULONG g_uNextDownload = 0;
 bool g_bListFailed = false;
-std::string g_sDiscord;
-std::string g_sWorld;
-u_short g_uGamePort = GAME_DEFAULT_PORT;
+std::unordered_map<std::string, std::string> g_metadata;
+u_short g_uIniPort = 0;			//MasterNWN2ServerPort, 0 if not set
+volatile LONG g_iGameReady = 0;		//Set by the game thread, after the 2 values below
+u_short g_uGamePort = 0;			//Port the game listens on, 0 if it has none
+bool g_bGamePublic = false;
 bool g_bMasterReflector = false;
 volatile SOCKET g_masterSocket = INVALID_SOCKET;
 HANDLE g_hMasterStop = NULL;
@@ -95,7 +98,7 @@ static void MasterLog(const char* cText, const std::string& sName)
 	fflush(g_MasterLogFile);
 }
 
-//"host[:port]" separated by ';' or ','
+//"host[:port]" separated by ','
 static std::vector<MasterServer> ParseMasters(const std::string& sHosts)
 {
 	std::vector<MasterServer> masters;
@@ -103,7 +106,7 @@ static std::vector<MasterServer> ParseMasters(const std::string& sHosts)
 	size_t iStart = 0;
 	while (iStart < sHosts.size())
 	{
-		size_t iEnd = sHosts.find_first_of(";,", iStart);
+		size_t iEnd = sHosts.find(',', iStart);
 		if (iEnd == std::string::npos)
 			iEnd = sHosts.size();
 
@@ -216,6 +219,10 @@ static bool Download(const std::string& sUrl, std::string& sBody)
 
 				sBody.append(cBuffer, uRead);
 			}
+
+			//Truncated data is not valid data
+			if (sBody.size() >= LIST_MAX_SIZE)
+				bOk = false;
 		}
 	}
 
@@ -251,7 +258,7 @@ static std::string ListToHosts(const std::string& sBody)
 			continue;
 
 		sHosts += sLine.substr(iFirst, sLine.find_last_not_of(" \t\r") - iFirst + 1);
-		sHosts += ';';
+		sHosts += ',';
 		iCount++;
 	}
 
@@ -265,7 +272,7 @@ static void SaveListCache()
 	file << "# " << g_sListUrl << "\n";
 
 	for (char c : g_sListHosts)
-		file << (c == ';' ? '\n' : c);
+		file << (c == ',' ? '\n' : c);
 }
 
 static std::string LoadListCache()
@@ -314,6 +321,35 @@ static void DownloadMasterList()
 	}
 }
 
+//MasterExtraMetadata.0 = key=value, the numbers must be consecutive from 0
+static void ReadMetadata(const SimpleIniConfig& config)
+{
+	g_metadata.clear();
+
+	for (int i = 0; i < MAX_METADATA; i++)
+	{
+		std::string sLine;
+		if (!config.Read("MasterExtraMetadata." + std::to_string(i), &sLine, std::string{}))
+			break;
+
+		size_t iEqual = sLine.find('=');
+		if (iEqual == std::string::npos)
+		{
+			MasterLog("MasterExtraMetadata without '=', ignored", sLine);
+			continue;
+		}
+
+		std::string sKey = sLine.substr(0, iEqual);
+		std::string sValue = sLine.substr(iEqual + 1);
+
+		sKey.resize(sKey.find_last_not_of(" \t") + 1);
+		sValue.erase(0, sValue.find_first_not_of(" \t"));
+
+		if (!sKey.empty() && !sValue.empty())
+			g_metadata[sKey] = sValue;
+	}
+}
+
 static void ReadSettings()
 {
 	WIN32_FILE_ATTRIBUTE_DATA fileData;
@@ -327,8 +363,7 @@ static void ReadSettings()
 
 	SimpleIniConfig config(g_sIniFile);
 
-	config.Read("MasterDiscord", &g_sDiscord, std::string{});
-	config.Read("MasterWorld", &g_sWorld, std::string{});
+	ReadMetadata(config);
 
 	config.Read("MasterServerHosts", &g_sIniHosts, std::string{});
 
@@ -351,21 +386,26 @@ static void ReadSettings()
 		g_uNextDownload = GetTickCount();
 	}
 
+	//The port to announce, if it is not the one the game listens on
+	int iPort = 0;
+	config.Read("MasterNWN2ServerPort", &iPort, 0);
+	if (iPort < 0 || iPort > 65535)
+	{
+		MasterLog("invalid MasterNWN2ServerPort, ignored", g_sIniFile);
+		iPort = 0;
+	}
+	g_uIniPort = (u_short)iPort;
+
 	ApplyMasterList();
 }
 
-//The "-port" of nwn2server command line
-static u_short FindGamePort()
+//The port to announce : the ini first, then the one the game listens on
+static u_short GetAnnouncedPort()
 {
-	const char* cPort = strstr(GetCommandLineA(), "-port ");
-	if (cPort == NULL)
-		return GAME_DEFAULT_PORT;
+	if (g_uIniPort != 0)
+		return g_uIniPort;
 
-	int iPort = atoi(cPort + 6);
-	if (iPort <= 0 || iPort > 65535)
-		return GAME_DEFAULT_PORT;
-
-	return (u_short)iPort;
+	return g_uGamePort;
 }
 
 static void ResolveMasters()
@@ -408,10 +448,10 @@ static void SendToMaster(const MasterServer& master, const char* cData, int iLen
 		sendto(s, cData, iLen, 0, (sockaddr*)&sin, sizeof(sin));
 }
 
-static void CheckIn()
+static void CheckIn(u_short uPort)
 {
 	char cPacket[6] = { 'B', 'M', 'S', 'T' };
-	memcpy(cPacket + 4, &g_uGamePort, 2);
+	memcpy(cPacket + 4, &uPort, 2);
 
 	for (size_t i = 0; i < g_masters.size(); i++)
 	{
@@ -445,15 +485,16 @@ static void CheckIn()
 //A key and its value, each one with a length byte
 static void AddPair(std::string& sPacket, const std::string& sKey, const std::string& sValue)
 {
+	std::string sCutKey = sKey.substr(0, 255);
 	std::string sCut = sValue.substr(0, 255);
 
-	sPacket += (char)sKey.size();
-	sPacket += sKey;
+	sPacket += (char)sCutKey.size();
+	sPacket += sCutKey;
 	sPacket += (char)sCut.size();
 	sPacket += sCut;
 }
 
-static void SendReports()
+static void SendReports(u_short uPort)
 {
 	for (auto& master : g_masters)
 	{
@@ -468,14 +509,12 @@ static void SendReports()
 
 		std::string sPacket = "BMRP";
 		sPacket.append(master.cToken, TOKEN_SIZE);
-		sPacket.append((const char*)&g_uGamePort, 2);
+		sPacket.append((const char*)&uPort, 2);
 
 		//"edition" is needed, otherwise we would be listed as an EE server
 		AddPair(sPacket, "edition", "1.23");
-		if (!g_sDiscord.empty())
-			AddPair(sPacket, "discord", g_sDiscord);
-		if (!g_sWorld.empty())
-			AddPair(sPacket, "world", g_sWorld);
+		for (const auto& pair : g_metadata)
+			AddPair(sPacket, pair.first, pair.second);
 
 		SendToMaster(master, sPacket.data(), (int)sPacket.size());
 	}
@@ -497,8 +536,8 @@ static void HandleMasterReply(const char* cData, int iLen, const sockaddr_in* pF
 
 		master.bAnswered = true;
 
-		//No report to send without Discord or World
-		if (!bRequest || iLen < REPLY_DATA_SIZE || (g_sDiscord.empty() && g_sWorld.empty()))
+		//No report to send without metadata
+		if (!bRequest || iLen < REPLY_DATA_SIZE || g_metadata.empty())
 			continue;
 
 		memcpy(master.cToken, cData + 4, TOKEN_SIZE);
@@ -573,6 +612,7 @@ static DWORD WINAPI MasterThread(LPVOID)
 {
 	ULONG uNextCheckIn = GetTickCount();
 	ULONG uNextIniCheck = GetTickCount();
+	bool bGameLogged = false;
 
 	while (WaitForSingleObject(g_hMasterStop, 0) != WAIT_OBJECT_0)
 	{
@@ -586,14 +626,31 @@ static DWORD WINAPI MasterThread(LPVOID)
 
 		ResolveMasters();
 
-		//In reflector mode, wait to have the game socket
-		if (g_masterSocket != INVALID_SOCKET && (LONG)(GetTickCount() - uNextCheckIn) >= 0)
+		//Nothing to announce until the game knows its port
+		bool bGameReady = g_iGameReady != 0;
+		u_short uPort = GetAnnouncedPort();
+
+		if (bGameReady && !bGameLogged)
 		{
-			CheckIn();
+			bGameLogged = true;
+			if (!g_bGamePublic)
+				MasterLog("server not public (GameSpy Enabled or -publicserver), no check-in", std::to_string(uPort));
+			else if (uPort == 0)
+				MasterLog("the game has no port, no check-in (see MasterNWN2ServerPort)", std::to_string(uPort));
+			else
+				MasterLog("announcing the port", std::to_string(uPort));
+		}
+
+		bool bAnnounce = bGameReady && g_bGamePublic && uPort != 0;
+
+		//In reflector mode, wait to have the game socket
+		if (bAnnounce && g_masterSocket != INVALID_SOCKET && (LONG)(GetTickCount() - uNextCheckIn) >= 0)
+		{
+			CheckIn(uPort);
 			uNextCheckIn = GetTickCount() + CHECKIN_PERIOD;
 		}
 
-		SendReports();
+		SendReports(uPort);
 		WaitAndListen();
 	}
 
@@ -606,12 +663,18 @@ void SetMasterGameSocket(SOCKET s)
 		g_masterSocket = s;
 }
 
+void SetMasterGameInfo(u_short uPort, bool bPublic)
+{
+	g_uGamePort = uPort;
+	g_bGamePublic = bPublic;
+	InterlockedExchange(&g_iGameReady, 1);
+}
+
 void StartMasterCheckIn(const char* cNWNXHome, const std::string& sIniFile, bool bUseReflector)
 {
 	g_sIniFile = sIniFile;
 	g_sCacheFile = std::string(cNWNXHome) + "\\xp_bugfix_masters.cache";
 	g_bMasterReflector = bUseReflector;
-	g_uGamePort = FindGamePort();
 
 	if (!bUseReflector)
 	{

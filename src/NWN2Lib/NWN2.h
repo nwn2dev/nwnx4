@@ -123,6 +123,12 @@
 #define OFFS_HandleMessage             0x0054a390 // CServerExoApp::HandleMessage+0x0
 #define OFFS_DisconnectPlayer          0x00506280 // CNetLayerInternal::DisconnectPlayer+0x0
 
+#define OFFS_MainLoopTick              0x0054a3b0 // CServerExoApp::HandleMessage+0x20 : called by the main loop, only after the game port is final. Starts with mov eax,[0x86441c] (5 bytes)
+#define OFFS_MainLoopTickRet           0x0054a3b5 // CServerExoApp::HandleMessage+0x25
+#define FCT_GetGamePort                0x004fd2a0 // __fastcall, ECX = net layer : game port, 0xFFFFFFFF if no socket
+#define OFFS_ServerInternalNetLayer    0x00010068 // CServerExoAppInternal+0x10068 : net layer
+#define OFFS_ServerInternalPublic      0x0001000c // CServerExoAppInternal+0x1000c : "Post Game To Internet" (ini GameSpy Enabled, -publicserver)
+
 #define OFFS_NullDerefCrash12          0x00632963 // CNWSMessage::HandlePlayerToServerLevelUpMessage+0x443
 #define OFFS_NullDerefCrash12Ret       0x00632972 // CNWSMessage::HandlePlayerToServerLevelUpMessage+0x452
 
