@@ -26,6 +26,7 @@
 #include "..\..\misc\Patch.h"
 #include "ServerNetLayer.h"
 #include <vector>
+#include <unordered_set>
 #define STRSAFE_NO_DEPRECATE
 #include <strsafe.h>
 #include "NetLayer.h"
@@ -45,7 +46,7 @@ void SetGuiRosterScripts(const std::string & sList);
 
 #define GUIROSTER_MAX_NAMES 64
 
-std::vector<std::string> GuiRosterScripts;
+std::unordered_set<std::string> GuiRosterScripts;
 
 CNetLayerInternal * NetLayerInternal;
 bool                TlsActive;
@@ -843,7 +844,7 @@ void SetGuiRosterScripts(const std::string & sList)
 		size_t      uEnd  = sList.find_first_of(", \t", uStart);
 		std::string sName = sList.substr(uStart, uEnd - uStart);
 
-		GuiRosterScripts.push_back(sName);
+		GuiRosterScripts.insert(sName);
 		logger->Info("* SetGuiRosterScripts: GuiRoster is allowed to run %s", sName.c_str());
 
 		uStart = sList.find_first_not_of(", \t", uEnd);
@@ -881,13 +882,7 @@ static bool IsGuiRosterScriptAllowed(const std::string & sScript)
 	if (sScript.empty() || _strnicmp(sScript.c_str(), "gui", 3) == 0)
 		return true;
 
-	for (const std::string & sAllowed : GuiRosterScripts)
-	{
-		if (_stricmp(sScript.c_str(), sAllowed.c_str()) == 0)
-			return true;
-	}
-
-	return false;
+	return GuiRosterScripts.contains(sScript);
 }
 
 //GuiRoster.4 : script name, then two lists of roster names (u32 count + strings).
