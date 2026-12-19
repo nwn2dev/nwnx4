@@ -137,18 +137,6 @@ static std::vector<MasterServer> ParseMasters(const std::string& sHosts)
 	return masters;
 }
 
-//An empty value in the ini can catch the next line, ignore it if it is a comment
-static std::string ReadIniString(const SimpleIniConfig& config, const char* cKey)
-{
-	std::string sValue;
-	config.Read(cKey, &sValue, std::string());
-
-	if (!sValue.empty() && (sValue[0] == '#' || sValue[0] == ';'))
-		sValue.clear();
-
-	return sValue;
-}
-
 //The downloaded list replace the ini one
 static void ApplyMasterList()
 {
@@ -339,10 +327,10 @@ static void ReadSettings()
 
 	SimpleIniConfig config(g_sIniFile);
 
-	g_sDiscord = ReadIniString(config, "MasterDiscord");
-	g_sWorld = ReadIniString(config, "MasterWorld");
+	config.Read("MasterDiscord", &g_sDiscord, std::string{});
+	config.Read("MasterWorld", &g_sWorld, std::string{});
 
-	g_sIniHosts = ReadIniString(config, "MasterServerHosts");
+	config.Read("MasterServerHosts", &g_sIniHosts, std::string{});
 
 	bool bUseList = false;
 	config.Read("MasterListDownload", &bUseList, false);
@@ -350,7 +338,7 @@ static void ReadSettings()
 	std::string sUrl;
 	if (bUseList)
 	{
-		sUrl = ReadIniString(config, "MasterListUrl");
+		config.Read("MasterListUrl", &sUrl, std::string{});
 		if (sUrl.empty())
 			sUrl = LIST_DEFAULT_URL;
 	}

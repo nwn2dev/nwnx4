@@ -36,7 +36,7 @@
 struct SimpleIniConfig {
 	SimpleIniConfig(std::string filePath)
 	{
-		auto rgx = std::regex("^(?!\\s*[#;])\\s*([^=]+?)\\s*=\\s*(.*)\\s*$");
+		auto rgx = std::regex("^(?![ \\t]*[#;])[ \\t]*([^=]+?)[ \\t]*=[ \\t]*(.*)[ \\t]*$");
 
 		// One line at a time: since VS 2026, ^ and $ no longer match at line breaks
 		std::ifstream file(filePath);
