@@ -26,6 +26,7 @@
 #include "..\..\misc\Patch.h"
 #include "ServerNetLayer.h"
 #include <vector>
+#include <unordered_set>
 #define STRSAFE_NO_DEPRECATE
 #include <strsafe.h>
 #include "NetLayer.h"
@@ -41,6 +42,11 @@ extern CHAR NWNXHome[ MAX_PATH + 1 ];
 bool ReplaceNetLayer();
 bool EnableTls();
 void SetDebugInfoPermission(int pDebugPermission);
+void SetGuiRosterScripts(const std::string & sList);
+
+#define GUIROSTER_MAX_NAMES 64
+
+std::unordered_set<std::string> GuiRosterScripts;
 
 CNetLayerInternal * NetLayerInternal;
 bool                TlsActive;
@@ -826,6 +832,117 @@ void SetDebugInfoPermission(int pDebugPermission)
 		logger->Info("* SetDebugInfoPermission: print Debug Information is Autorized for DMs");
 	if(DebugInfoPermission & 0x4) 
 		logger->Info("* SetDebugInfoPermission: print Debug Information is Autorized for Admin");
+}
+
+//Comma or space separated list of script names
+void SetGuiRosterScripts(const std::string & sList)
+{
+	size_t uStart = sList.find_first_not_of(", \t");
+
+	while (uStart != std::string::npos)
+	{
+		size_t      uEnd  = sList.find_first_of(", \t", uStart);
+		std::string sName = sList.substr(uStart, uEnd - uStart);
+
+		GuiRosterScripts.insert(sName);
+		logger->Info("* SetGuiRosterScripts: GuiRoster is allowed to run %s", sName.c_str());
+
+		uStart = sList.find_first_not_of(", \t", uEnd);
+	}
+}
+
+//CExoString of a client message: u32 length then the characters
+static bool ReadMsgString(
+	const unsigned char * Data,
+	size_t uEnd,
+	size_t & uPos,
+	std::string & sValue
+	)
+{
+	unsigned long uLength;
+
+	if (uEnd - uPos < 4)
+		return false;
+
+	memcpy(&uLength, Data + uPos, 4);
+	uPos += 4;
+
+	if (uLength > uEnd - uPos)
+		return false;
+
+	sValue.assign((const char *) Data + uPos, uLength);
+	uPos += uLength;
+
+	return true;
+}
+
+static bool IsGuiRosterScriptAllowed(const std::string & sScript)
+{
+	//No script or script starting by "gui" => ok
+	if (sScript.empty() || _strnicmp(sScript.c_str(), "gui", 3) == 0)
+		return true;
+
+	return GuiRosterScripts.contains(sScript);
+}
+
+//GuiRoster.4 : script name, then two lists of roster names (u32 count + strings).
+//The engine runs the script as the sender and trusts both counts.
+static bool CheckGuiRosterMessage(
+	unsigned long PlayerId,
+	const unsigned char * Data,
+	size_t Length
+	)
+{
+	unsigned long uDataEnd;
+	unsigned long uCount;
+	std::string   sScript;
+	std::string   sName;
+	size_t        uPos = 7;
+
+	if (Length < 7)
+		return false;
+
+	//EndData Offset, the payload starts just after it
+	memcpy(&uDataEnd, Data + 3, 4);
+
+	if (uDataEnd < 7 || uDataEnd > Length)
+		return false;
+
+	//An embedded NUL would hide the end of the name from the checks
+	if (!ReadMsgString(Data, uDataEnd, uPos, sScript) || sScript.find('\0') != std::string::npos)
+		return false;
+
+	for (int iList = 0; iList < 2; iList++)
+	{
+		if (uDataEnd - uPos < 4)
+			return false;
+
+		memcpy(&uCount, Data + uPos, 4);
+		uPos += 4;
+
+		if (uCount > GUIROSTER_MAX_NAMES)
+			return false;
+
+		for (unsigned long i = 0; i < uCount; i++)
+		{
+			if (!ReadMsgString(Data, uDataEnd, uPos, sName))
+				return false;
+		}
+	}
+
+	if (!IsGuiRosterScriptAllowed(sScript))
+	{
+		const char * cAccount = GetPlayerAccountName( PlayerId );
+
+		logger->Warn("! GuiRoster: player %lu (%s) asked to run script '%.32s', dropped.",
+			PlayerId,
+			cAccount != NULL ? cAccount : "?",
+			sScript.c_str());
+
+		return false;
+	}
+
+	return true;
 }
 
 bool
@@ -1698,6 +1815,14 @@ OnNetLayerWindowReceive(
 				}
 				break;
 			}
+		}
+	}
+	else if ((MajorFunction == CMD::GuiRoster) && (MinorFunction == 0x04))
+	{
+		if (!CheckGuiRosterMessage(PlayerId, Data, Length))
+		{
+			DebugPrint("GuiRoster.4 from player %lu dropped.\n", PlayerId);
+			return true;
 		}
 	}
 
