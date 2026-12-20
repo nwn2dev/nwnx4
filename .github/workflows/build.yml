@@ -293,6 +293,71 @@ jobs:
 
   # --------------------------------------------------
 
+  test-bugfix:
+    name: Test xp_bugfix master check-in
+    needs: build
+    runs-on: windows-latest
+
+    steps:
+      - name: "Download NWN2Server"
+        shell: bash
+        run: |
+          curl -L 'https://raw.githubusercontent.com/wiki/nwn2dev/nwnx4/nwnx4_nwn2server.zip' -o nwnx4_nwn2server.zip
+          7z x nwnx4_nwn2server.zip -o/c/
+          rm nwnx4_nwn2server.zip
+
+      - name: "Install choco packages"
+        run: choco install directx
+
+      - uses: actions/checkout@v3
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: nwnx4-${{ github.sha }}
+          path: C:/nwnx4/
+
+      - name: "Configure NWNX4"
+        shell: bash
+        run: |
+          cp -r test/ /c/nwn2home
+          mkdir -p /c/nwnx4_user/
+          cd /c/nwnx4_user/
+          cp /c/nwnx4/config.example/* .
+
+          # Public server, announced only to the fake master servers:
+          # 6121 behaves like Skywing's (old protocol), 6122 like NWN2-Server-List's
+          sed -i -E '
+            s|^\s*#?\s*nwn2\s*=.*$|nwn2 = ../nwnx4_nwn2server|g;
+            s|^\s*#?\s*parameters\s*=.*$|parameters = -moduledir NWNX4UnitTests -home %NWNX4_DIR%/../nwn2home -publicserver 1|g;
+            s|^\s*#?\s*nwn2temp\s*=.*$|nwn2temp = C:/nwn2temp|g;
+            s|plugin_list\s*=.*$|plugin_list = xp_bugfix|g;
+          ' nwnx.ini
+          sed -i -E 's|^\s*#?\s*MasterServerHosts\s*=.*$|MasterServerHosts = 127.0.0.1:6121,127.0.0.1:6122|' xp_bugfix.ini
+          printf '\nMasterExtraMetadata.0 = world=ci\n' >> xp_bugfix.ini
+
+      - name: "Start server and wait for the master server check-ins"
+        shell: bash
+        run: |
+          # Each fake master server exits with 0 once it got what it expects from the server
+          python -u test/fake_master.py skywing-real 6121 --timeout 120 > /c/nwnx4_user/fake_master_skywing.log 2>&1 &
+          MASTER_SKYWING=$!
+          python -u test/fake_master.py new 6122 --timeout 120 > /c/nwnx4_user/fake_master_new.log 2>&1 &
+          MASTER_NEW=$!
+
+          cd /c/nwnx4_user/
+          powershell -Command "Start-Process ../nwnx4/NWNX4_Controller.exe -ArgumentList '-verbose','-interactive' -Verb RunAs"
+
+          RES=0
+          wait $MASTER_SKYWING || { echo "> No valid check-in on the Skywing-like master server"; RES=1; }
+          wait $MASTER_NEW     || { echo "> No valid check-in on the new master server"; RES=1; }
+
+          tail -n +1 /c/nwnx4_user/fake_master_*.log /c/nwnx4_user/xp_bugfix*.txt || true
+
+          taskkill //IM nwn2server.exe //IM NWNX4_Controller.exe //F || true
+          exit $RES
+
+  # --------------------------------------------------
+
   release:
     name: Create release if tagged
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
