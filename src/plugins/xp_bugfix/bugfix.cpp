@@ -30,6 +30,7 @@
 #include "NetLayer.h"
 #include <xmmintrin.h>
 #include "Reflector.h"
+#include "MasterCheckIn.h"
 #include <cassert>
 #include <map>
 
@@ -111,7 +112,6 @@ NWN2IntersectRayTri(
 void
 BugFixDisconnectPlayer();
 
-void *sendtoMstHookAddress = BugFix::sendtoMstHook;
 
 const float Cc_PointZeroFive = 0.5f;
 const ULONG Cc_maskAbsFloat = 0x7FFFFFFF;
@@ -167,6 +167,8 @@ Patch _patches[] =
 	Patch( OFFS_SendCompressionHook+1, (relativefunc)BugFix::SendCompressionHook ),
 	Patch( OFFS_NullDerefCrash12, "\xe9", 1 ),
 	Patch( OFFS_NullDerefCrash12+1, (relativefunc)BugFix::NullDerefCrash12Fix ),
+	Patch( OFFS_MainLoopTick, "\xe9", 1 ),
+	Patch( OFFS_MainLoopTick+1, (relativefunc)BugFix::MainLoopTickHook ),
 //	Patch( OFFS_GetHighResolutionTimer,  "\xe9", 1 ),
 //	Patch( OFFS_GetHighResolutionTimer+1, (relativefunc)BugFix::GetHighResolutionTimerFix ),
 
@@ -232,7 +234,6 @@ Patch _patches[] =
 #endif
 
 	Patch( OFFS_TransitionBMPFixPatch, (relativefunc)BugFix::SetAreaTransitionBMPHook ),
-	Patch( OFFS_CExoNetInternal_SendMessageToMst, (absolutefunc)&sendtoMstHookAddress ),
 	Patch( OFFS_NWN2_Pathfinder_Dtor_PatchJmp, "\x90\x90", 2),
 	Patch( OFFS_NWN2_Pathfinder_ClearPath_PatchJmp, "\x90\x90", 2),
 
@@ -481,6 +482,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 	}
 	else if (ul_reason_for_call == DLL_PROCESS_DETACH)
 	{
+		StopMasterCheckIn();
 		delete plugin;
 	}
     return TRUE;
@@ -725,6 +727,9 @@ bool BugFix::Init(char* nwnxhome)
 		Patch p( OFFS_CNWSMessage_HandlePlayerToServerLoginMessage_CmpLoadCharacterStart4, "\x90\x90\x90\x90\x90\x90", 6 );
 		p.Apply( );
 	}
+
+	//Check in with the master servers
+	StartMasterCheckIn( nwnxhome, inifile, reflectorEnabled );
 
 	EnableRecvfromHook();
 
@@ -1498,6 +1503,8 @@ unsigned long NullDerefCrash11SkipRet   = OFFS_NullDerefCrash11RetSkip;
 unsigned long SendCompressionHookDoZlib = OFFS_SendCompressionHookDoZlib;
 unsigned long SendCompressionHookNoZlib = OFFS_SendCompressionHookNoZlib;
 unsigned long NullDerefCrash12Ret       = OFFS_NullDerefCrash12Ret;
+unsigned long MainLoopTickRet           = OFFS_MainLoopTickRet;
+bool GamePortKnown                      = false;
 #endif
 
 /*
@@ -2358,6 +2365,64 @@ DoCompress:
 		jmp     dword ptr [SendCompressionHookDoZlib]
 	}
 }
+
+#if NWN2SERVER_VERSION >= 0x01231763
+
+typedef ULONG (__fastcall *GetGamePort_Proc)(void* pNetLayer);
+
+//The bind of the game port is over, the master check-in can use it
+void __cdecl GamePortReady(ULONG pServerApp)
+{
+	GamePortKnown = true;
+
+	if (pServerApp == 0)
+		return;
+
+	ULONG pInternal = *(ULONG*)(pServerApp + 4);
+	if (pInternal == 0)
+		return;
+
+	ULONG pNetLayer = *(ULONG*)(pInternal + OFFS_ServerInternalNetLayer);
+	if (pNetLayer == 0)
+		return;
+
+	//0xFFFFFFFF : no socket
+	ULONG uPort = ((GetGamePort_Proc)FCT_GetGamePort)((void*)pNetLayer);
+	if (uPort > 65535)
+		uPort = 0;
+
+	bool bPublic = *(ULONG*)(pInternal + OFFS_ServerInternalPublic) != 0;
+
+	SetMasterGameInfo((u_short)uPort, bPublic);
+}
+
+/*
+ * CServerExoApp::HandleMessage+0x20 (called by the main loop)
+ *
+ * - First call : the game port is final, read it. The replaced instruction is
+ *   done here (mov eax,[0x86441c]).
+ *
+ */
+__declspec(naked) void BugFix::MainLoopTickHook()
+{
+	__asm
+	{
+		cmp     byte ptr [GamePortKnown], 0h
+		jne     Done
+
+		pushad
+		push    ecx
+		call    GamePortReady
+		add     esp, 04h
+		popad
+
+Done:
+		mov     eax, dword ptr ds:[0086441Ch]
+		jmp     dword ptr [MainLoopTickRet]
+	}
+}
+
+#endif
 
 /*
  * CExoTimersInternal::GetHighResolutionTimer
@@ -5350,6 +5415,8 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 		{
 			if (data == ENCAP_MAGIC)
 			{
+				SetMasterGameSocket(s);
+
 				rlen = ReflectorRecvfrom(s, buf, rlen, flags, from, fromlen);
 
 				if (rlen <= 0)
@@ -5386,6 +5453,13 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 	LastGoodRecvfromTick = GetTickCount( );
 
 #endif
+
+	//Answers from our masters, they come through the gateways in reflector mode
+	if (reflectorEnabled && QueueMasterReply(buf, rlen, (sockaddr_in *) from))
+	{
+		WSASetLastError( WSAECONNRESET );
+		return -1;
+	}
 
 	if (RecvfromCallout != NULL)
 	{
@@ -5686,49 +5760,6 @@ int __stdcall BugFix::recvfromHook(__in SOCKET s, __out char *buf, __in int len,
 	}
 
 	return rlen;
-}
-
-int __stdcall BugFix::sendtoMstHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)
-{
-	static sockaddr_in sin = {0};
-
-	if (to->sin_port != htons(6121))
-		return sendtoOut(s, buf, len, flags, (struct sockaddr_in *) to, tolen);
-
-	static ULONG LastMstResolveTick = 0;
-
-	//
-	// If it has been 30 minute since the last time the Mst hostname was
-	// resolved, or this is the first send, resolve it now.
-	//
-
-	if ((LastMstResolveTick == 0) ||
-		(GetTickCount() - LastMstResolveTick) >= 1800000)
-	{
-		hostent *he = gethostbyname(MASTER_SERVER_HOSTNAME);
-
-		if (he == NULL)
-		{
-			logger->Err("* BugFix::sendtoMstHook: Failed to resolve " MASTER_SERVER_HOSTNAME);
-		}
-		else
-		{
-			memcpy(&sin, to, tolen);
-			LastMstResolveTick = GetTickCount();
-			sin.sin_addr.s_addr = *(unsigned long *)he->h_addr;
-
-			logger->Debug("* BugFix::sendtoMstHook: Master server hostname resolved.");
-		}
-	}
-
-	//
-	// Send a copy of the message to the emulation master server, then pass it
-	// on to the BioWare master server.
-	//
-
-	sendtoOut(s, buf, len, flags, (struct sockaddr_in *) &sin, tolen);
-
-	return sendtoOut(s, buf, len, flags, (struct sockaddr_in *) to, tolen);
 }
 
 int __stdcall BugFix::sendtoGlobalHook(__in SOCKET s, __in const char *buf, __in int len, __in int flags, __in struct sockaddr_in *to, __in int tolen)
